@@ -120,7 +120,7 @@ def main(argv=None):
 
     d = sub.add_parser("detect", help="run anomaly detectors on a dataset")
     d.add_argument("--input", required=True, help="sample directory, panel CSV, or FOCUS CSV")
-    d.add_argument("--format", default="auto", choices=["auto", "sample", "panel", "focus"])
+    d.add_argument("--format", default="auto", choices=["auto", "sample", "panel", "focus", "focus_any"])
     d.add_argument("--detector", default="both", choices=["residual", "threshold", "both"])
     d.add_argument("--z", type=float, default=3.5, help="residual z threshold")
     d.add_argument("--persistence", type=int, default=2, help="consecutive flagged days to confirm")
@@ -132,7 +132,7 @@ def main(argv=None):
 
     f = sub.add_parser("forecast", help="backtest and forecast")
     f.add_argument("--input", required=True)
-    f.add_argument("--format", default="auto", choices=["auto", "sample", "panel", "focus"])
+    f.add_argument("--format", default="auto", choices=["auto", "sample", "panel", "focus", "focus_any"])
     f.add_argument("--horizon", type=int, default=30)
     f.add_argument("--out", default="results/forecast")
     f.set_defaults(fn=_cmd_forecast)

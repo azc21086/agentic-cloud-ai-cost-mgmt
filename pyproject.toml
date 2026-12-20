@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gcsi-governance"
-version = "1.0.0"
+version = "2.0.0.dev0"
 description = "Reference implementation of a bounded-autonomy decision system for cloud financial governance (anomaly detection, LLM decision records, routing rule, simulation harness)."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -20,8 +20,9 @@ dependencies = [
 [project.optional-dependencies]
 llm = ["openai>=1.30"]
 ui = ["gradio>=4.0"]
+parquet = ["pyarrow"]
 dev = ["pytest>=7"]
-all = ["openai>=1.30", "gradio>=4.0", "pytest>=7"]
+all = ["openai>=1.30", "gradio>=4.0", "pyarrow", "pytest>=7"]
 
 [project.scripts]
 gcsi = "gcsi.cli:main"

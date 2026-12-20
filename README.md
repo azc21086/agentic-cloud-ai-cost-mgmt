@@ -14,7 +14,7 @@ endpoint using your own key. All agentic actions are simulated: no cloud account
 
 | Layer (paper Section 4) | Module | What it does |
 |---|---|---|
-| Data acquisition | `gcsi.ingest` | Loads the prototype CSVs, a canonical panel CSV, or FinOps FOCUS 1.0 billing data into one entity panel |
+| Data acquisition | `gcsi.ingest` | Loads the prototype CSVs, a canonical panel CSV, or FinOps FOCUS 1.0 billing data into one entity panel. v2 adds `--format focus_any` for FOCUS 1.0 to 1.4 files (see `docs/FOCUS_VERSIONS.md`) |
 | Forecasting | `gcsi.forecast` | Usage-driven regression (trend, usage, weekday terms) with chronological backtests and prediction intervals |
 | Detection | `gcsi.anomaly` | Fixed-threshold alert and usage-aware forecast-residual detector; incident grouping; evidence packets |
 | Reasoning | `gcsi.llm`, `gcsi.agent` | Provider-agnostic client, mock model with fault injection, prompt, replay cache, decision records |
@@ -132,7 +132,7 @@ scripts/         thin wrappers: detect_anomalies, generate_synthetic_data, run_e
 tests/           pytest suite (router properties, validation, no-lookahead, adapters, experiment, UI)
 data/sample/     the prototype's synthetic CSVs
 docs/            paper mapping, migration notes from the first prototype
-results/         example mock run (mock_example/) and the stored run behind Section 6.4 (real_gpt-4o-mini/)
+results/         example mock run (mock_example/) and the stored run behind Section 6.4 (real_gpt-4o-mini/: a real model run on labeled synthetic data, not real billing data)
 ```
 
 ## License and attribution
