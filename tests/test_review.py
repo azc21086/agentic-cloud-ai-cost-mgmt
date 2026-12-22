@@ -123,7 +123,7 @@ def test_command_line_end_to_end(tmp_path, capsys, monkeypatch):
     panel_with_step().to_csv(f, index=False)
     cli.main(["init-policy", "--out", str(pol)])
     cli.main(["review", "--input", str(f), "--policy", str(pol), "--out", str(out)])
-    assert {p.name for p in out.iterdir()} == {"report.html", "decisions.csv", "audit.jsonl"}
+    assert {p.name for p in out.iterdir()} == {"report.html", "decisions.csv", "approvals.csv", "audit.jsonl"}
     assert "1 case(s): 1 for a person" in capsys.readouterr().out
     cli.main(["review", "--input", str(f), "--reasoner", "model", "--dry-run", "--out", str(tmp_path / "x")])
     assert "at most 3" in capsys.readouterr().out and not (tmp_path / "x").exists()
@@ -154,7 +154,7 @@ def test_web_form_uses_the_same_policy_and_review(tmp_path):
     assert list(fns["read_policy"](saved)) == form
     f = tmp_path / "bill.csv"
     panel_with_step().to_csv(f, index=False)
-    frame, files = fns["review_file"](str(f), None, "", *form)
-    assert 'sandbox=""' in frame and "set in the web form" in frame and len(files) == 2
+    frame, files = fns["review_file"](str(f), None, "", None, *form)
+    assert 'sandbox=""' in frame and "set in the web form" in frame and len(files) == 3
     with pytest.raises(Exception, match="whole number"):
         fns["save_policy"](100, 0.9, [], True, 10, 4, 2.5, False)

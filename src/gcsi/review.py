@@ -18,6 +18,7 @@ import pandas as pd
 
 from . import ingest
 from .agent import Decision, assess, query_model
+from .approvals import case_id, disarm, earlier_decision, write_sheet
 from .anomaly import attach_evidence, build_incidents, residual_detector
 from .config import LLMSettings
 from .drivers import DriverTable, driver_detector, driver_incidents, forecast_error, match_drivers
@@ -91,10 +92,19 @@ class Case:
     is_open: bool
     excess_to_date: float
     series: pd.DataFrame
+    earlier: dict | None = None  # the reviewer mark already on this case, if any
 
     @property
     def route(self) -> str:
         return self.decision.obj.routing
+
+    @property
+    def case_id(self) -> str:
+        return case_id(self.entity, self.start, "fall" if self.is_fall else "rise")
+
+    @property
+    def needs_person(self) -> bool:
+        return self.route != "AUTO" and self.earlier is None
 
     @property
     def is_fall(self) -> bool:
@@ -217,7 +227,7 @@ def driver_table(panel: pd.DataFrame, drivers, pol: ReviewPolicy, load_report=No
 
 def run_review(panel: pd.DataFrame, pol: ReviewPolicy | None = None, settings: LLMSettings | None = None,
                api_key: str | None = None, audit: AuditLog | None = None, load_report=None, llm=None,
-               drivers=(), use=None) -> ReviewResult:
+               drivers=(), use=None, log: pd.DataFrame | None = None) -> ReviewResult:
     """Pure analysis. With `settings` None the written rules are used and nothing leaves the machine.
 
     `drivers` is a list of CSV files with business drivers (usage, customers, revenue). With a FOCUS export the provider's own
@@ -243,11 +253,13 @@ def run_review(panel: pd.DataFrame, pol: ReviewPolicy | None = None, settings: L
         seg = g[(g["date"] >= inc.start) & (g["date"] <= inc.end)]
         c = Case(d, inc.evidence, inc.entity, inc.start, inc.end, pd.Timestamp(inc.end) == last,
                  float((-seg["excess"] if inc.detector == "driver_low" else seg["excess"]).clip(lower=0).sum()), g[["date", "spend", "expected"]].reset_index(drop=True))
+        old = earlier_decision(log, c.entity, "fall" if c.is_fall else "rise", c.start, c.end, c.weekly)
+        c.earlier = None if old is None else old.to_dict()
         cases.append(c)
         if audit:
             audit.write("review_decision", {"incident_id": inc.incident_id, "evidence": inc.evidence, "decision": d.obj.to_dict()})
     order = {"REVIEW": 0, "REJECT": 1, "AUTO": 2}
-    cases.sort(key=lambda c: (order[c.route], -c.weekly))
+    cases.sort(key=lambda c: (order[c.route], c.earlier is not None, -c.weekly))
     return ReviewResult(cases, pol, facts, warn)
 
 
@@ -260,13 +272,16 @@ def reasons_text(codes: list) -> str:
     return "; ".join(known) + (f" ({', '.join(detail)})" if detail else "")
 
 
-def _cell(x):
-    """Text from a billing file must not become a formula when the CSV is opened in a spreadsheet."""
-    return "'" + x if isinstance(x, str) and x[:1] in ("=", "+", "-", "@", "\t", "\r") else x
-
-
 def _pct(x) -> str:
     return "n/a" if x is None else f"{x:+,.0f}%"
+
+
+def _earlier(c: Case) -> str:
+    if not c.earlier:
+        return ""
+    e = {k: html.escape(str(v)) for k, v in c.earlier.items()}
+    word = "approved" if e["verdict"] == "approve" else "rejected"
+    return f"<p><b>Already decided:</b> {word} by {e['reviewer']} on {e['recorded_at'][:10]}{'. ' + e['note'] if e['note'] else ''}</p>"
 
 
 def _moves(ev: dict) -> str:
@@ -282,7 +297,7 @@ def cause_text(c: Case) -> str:
 
 def decisions_table(res: ReviewResult) -> pd.DataFrame:
     rows = [{
-        "case": i, "cost_line": c.entity, "direction": "fall" if c.is_fall else "rise", "started": c.start, "last_flagged_day": c.end, "still_open": c.is_open,
+        "case": i, "case_id": c.case_id, "cost_line": c.entity, "direction": "fall" if c.is_fall else "rise", "started": c.start, "last_flagged_day": c.end, "still_open": c.is_open,
         "daily_before": c.evidence["baseline_daily_spend_usd"], "daily_during": c.evidence["observed_daily_spend_usd"],
         "spend_change_pct": c.evidence["spend_change_pct"], "usage_change_pct": c.evidence["usage_change_pct"],
         "driver_changes": "; ".join(f"{k} {v['change_pct']:+.1f}%" for k, v in c.evidence.get("drivers", {}).items()),
@@ -290,9 +305,10 @@ def decisions_table(res: ReviewResult) -> pd.DataFrame:
         "likely_cause": cause_text(c), "proposed_action": c.decision.obj.action_class if c.decision.valid else "",
         "confidence": c.decision.obj.confidence, "decision": c.route, "why": reasons_text(c.decision.obj.reason_codes),
         "reason_codes": ";".join(c.decision.obj.reason_codes), "reasoner": c.decision.obj.model,
+        "earlier_decision": f"{c.earlier['verdict']} by {c.earlier['reviewer']}" if c.earlier else "",
         "policy_ref": c.decision.obj.policy_ref,
     } for i, c in enumerate(res.cases, 1)]
-    return pd.DataFrame(rows, columns=None if rows else ["case", "cost_line", "decision", "why"]).map(_cell)
+    return pd.DataFrame(rows, columns=None if rows else ["case", "cost_line", "decision", "why"]).map(disarm)
 
 
 def _chart(c: Case, w: int = 300, h: int = 84, days: int = 60) -> str:
@@ -338,8 +354,10 @@ def render_html(res: ReviewResult, title: str = "Cloud spend review") -> str:
     elif not res.cases:
         head = f"No unusual {'change' if res.policy.flag_drops else 'rise'} found in the days checked"
     else:
-        k = n["REVIEW"] + n["REJECT"]
+        k = sum(c.needs_person for c in res.cases)
         head = f"{len(res.cases)} unusual {'change' if res.policy.flag_drops else 'rise'}{'s' * (len(res.cases) != 1)} found, {k} need{'s' * (k == 1)} a person"
+        done = sum(c.earlier is not None for c in res.cases)
+        head += f", {done} already decided" if done else ""
     out = [f"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
            f"<title>{esc(title)}</title><style>{_CSS}</style></head><body><main>",
            f"<p class='mute'>{esc(title)} · {f['first_day']} to {f['last_day']}</p><h1>{head}</h1>",
@@ -373,7 +391,7 @@ def render_html(res: ReviewResult, title: str = "Cloud spend review") -> str:
             f"<p>Daily spend went from {before} to {money(ev['observed_daily_spend_usd'])}. Spend {_pct(ev['spend_change_pct'])}, {esc(_moves(ev))}.</p>"
             f"<p><b>{money(c.weekly)} a week</b> {'below' if c.is_fall else 'above'} forecast. {money(c.excess_to_date)} {'so far' if c.is_open else 'over the flagged days'}.</p>"
             f"<p>Likely cause: {esc(cause_text(c))}.</p><p>Proposal: {esc(prop)}. Confidence {o.confidence:.2f}.</p>"
-            f"<p><span class='dec {c.route}'>{ROUTE_TEXT[c.route]}</span>: {esc(reasons_text(o.reason_codes))}.</p></div><div>{_chart(c)}</div></div>")
+            f"<p><span class='dec {c.route}'>{ROUTE_TEXT[c.route]}</span>: {esc(reasons_text(o.reason_codes))}.</p>{_earlier(c)}</div><div>{_chart(c)}</div></div>")
     if len(res.cases) > MAX_CARDS:
         out.append(f"<p>{len(res.cases) - MAX_CARDS} more cases are in decisions.csv.</p>")
     rows = [("Largest weekly amount allowed without a person", money(lim.tau_impact_usd)), ("Lowest confidence allowed without a person", f"{lim.tau_conf:.2f}"),
@@ -395,5 +413,8 @@ def write_review(res: ReviewResult, out: str | Path) -> dict[str, Path]:
     out.mkdir(parents=True, exist_ok=True)
     paths = {"report": out / "report.html", "decisions": out / "decisions.csv"}
     paths["report"].write_text(render_html(res), encoding="utf-8")
-    decisions_table(res).to_csv(paths["decisions"], index=False)
+    t = decisions_table(res)
+    t.to_csv(paths["decisions"], index=False)
+    if len(t):  # automatic cases are listed too, so that a few can be spot checked
+        paths["approvals"] = write_sheet(t[t["earlier_decision"] == ""], out / "approvals.csv")
     return paths

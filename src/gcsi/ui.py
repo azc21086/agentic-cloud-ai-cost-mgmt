@@ -16,6 +16,7 @@ import pandas as pd
 from . import forecast as fc
 from . import ingest, insights, synth
 from .agent import decide
+from .approvals import CAUSES, SheetError, read_log, record, scorecard
 from .anomaly import attach_evidence, build_incidents, residual_detector
 from .config import LLMSettings, PolicyConfig, ResidualConfig
 from .executor import execute, human_decision
@@ -223,7 +224,7 @@ def build_app():
         p.write_text(policy_text(form_policy(*form)), encoding="utf-8")
         return str(p)
 
-    def review_file(path, driver_paths, use, *form):
+    def review_file(path, driver_paths, use, log_path, *form):
         from . import review as rv
 
         if not path:
@@ -232,14 +233,27 @@ def build_app():
         try:
             panel, load_report = rv.load_input(path)
             res = rv.run_review(panel, pol, load_report=load_report, drivers=driver_paths or [],
-                                use=[c for c in (use or "").split(",") if c.strip()])
+                                use=[c for c in (use or "").split(",") if c.strip()],
+                                log=read_log(log_path) if log_path else None)
         except (ValueError, OSError, ImportError) as e:
             raise gr.Error(str(e))
         # written rules only: from this tab the file never goes to a model
         paths = rv.write_review(res, tempfile.mkdtemp())
         doc = html.escape(paths["report"].read_text(encoding="utf-8"), quote=True)
         frame = f'<iframe sandbox="" srcdoc="{doc}" title="Spend review" style="width:100%;height:900px;border:0"></iframe>'
-        return frame, [str(paths["report"]), str(paths["decisions"])]
+        return frame, [str(p) for p in paths.values()]
+
+    def record_sheet(sheet, log_path):
+        if not sheet:
+            raise gr.Error("choose a filled approval sheet first")
+        out = Path(tempfile.mkdtemp()) / "decision_log.csv"
+        if log_path:
+            out.write_bytes(Path(log_path).read_bytes())
+        try:
+            added, log = record(sheet, out)
+        except (SheetError, OSError) as e:
+            raise gr.Error(str(e))
+        return f"{added} decision(s) added.\n\n{scorecard(log)}", gr.update(value=str(out), visible=True)
 
     # ----------------------------------------------------------------- layout
     with gr.Blocks(title="GCSI: Generative Cloud Spend Intelligence", analytics_enabled=False) as demo:
@@ -256,8 +270,9 @@ def build_app():
                             "this app with written rules. No model is called.")
                 bill = gr.File(label="Billing file (CSV, CSV.GZ or Parquet)", type="filepath")
                 drv = gr.File(label="Business drivers by day (optional CSVs: usage, customers, revenue)", type="filepath",
-                              file_count="multiple", height=110)
+                              file_count="multiple", height=170)
                 use_cols = gr.Textbox(label="Driver columns to use, comma separated (empty means every numeric column)")
+                log_in = gr.File(label="Decision log from earlier reviews (optional CSV: decided cases are not asked again)", type="filepath", height=170)
                 with gr.Accordion("Policy", open=True):
                     dflt = ReviewPolicy()
                     with gr.Row():
@@ -279,10 +294,20 @@ def build_app():
                 form = [f_limit, f_conf, f_actions, f_hold, f_min, f_sens, f_days, f_drops]
                 go_rev = gr.Button("Run review", variant="primary")
                 rev_html = gr.HTML()
-                rev_files = gr.File(label="Report and case list", file_count="multiple", interactive=False)
+                rev_files = gr.File(label="Report, case list and approval sheet", file_count="multiple", interactive=False)
                 up_pol.upload(read_policy, up_pol, form)
                 save_pol.click(save_policy, form, pol_file).then(lambda: gr.update(visible=True), None, pol_file)
-                go_rev.click(review_file, [bill, drv, use_cols, *form], [rev_html, rev_files])
+                go_rev.click(review_file, [bill, drv, use_cols, log_in, *form], [rev_html, rev_files])
+                with gr.Accordion("Record decisions", open=False):
+                    gr.Markdown("Open approvals.csv in a spreadsheet and fill in the last five columns: **reviewer**, **verdict** (approve or "
+                                "reject), and if known **real_problem** (yes, no, unsure), **actual_cause** and **note**. Save as CSV and load it here.\n\n"
+                                "Causes: " + ", ".join(CAUSES))
+                    sheet_in = gr.File(label="Filled approval sheet (CSV)", type="filepath", height=170)
+                    old_log = gr.File(label="Decision log to add to (optional; empty starts a new one)", type="filepath", height=170)
+                    go_rec = gr.Button("Record decisions")
+                    score = gr.Textbox(label="Scorecard", lines=8, interactive=False)
+                    new_log = gr.File(label="Updated decision log: keep this file", interactive=False, visible=False)
+                    go_rec.click(record_sheet, [sheet_in, old_log], [score, new_log])
             with gr.Tab("Ask & Visualize"):
                 pre = gr.Textbox(label="Precomputed insights", lines=14, interactive=False)
                 q = gr.Textbox(label="Ask a question (for example: spend by cloud provider, ROI by product, spend by region)")

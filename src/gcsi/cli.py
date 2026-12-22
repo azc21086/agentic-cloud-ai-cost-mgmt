@@ -1,4 +1,4 @@
-"""Command line interface: gcsi {review, init-policy, synth, detect, forecast, experiment, prompt, ui}."""
+"""Command line interface: gcsi {review, record, init-policy, synth, detect, forecast, experiment, prompt, ui}."""
 from __future__ import annotations
 
 import argparse
@@ -111,6 +111,7 @@ def _cmd_init_policy(a):
 
 def _cmd_review(a):
     from . import review as rv
+    from .approvals import read_log
     from .config import LLMSettings
     from .governance import AuditLog
     from .policy import load_policy
@@ -120,6 +121,7 @@ def _cmd_review(a):
         pol = load_policy(a.policy)
         panel, load_report = rv.load_input(a.input, a.format, a.currency)
         rv.driver_table(panel, a.drivers, pol, load_report, use)
+        log = read_log(a.log) if a.log else None
     except (ValueError, OSError, ImportError) as e:
         sys.exit(f"gcsi review: {e}")
     settings = key = None
@@ -139,13 +141,28 @@ def _cmd_review(a):
         print("the rules reasoner makes no model calls")
         return
     res = rv.run_review(panel, pol, settings, key, AuditLog(out / "audit.jsonl", keep_in_memory=False), load_report,
-                        drivers=a.drivers, use=use)
+                        drivers=a.drivers, use=use, log=log)
     paths = rv.write_review(res, out)
     for w in res.warnings:
         print(f"note: {w}")
     n = {r: sum(c.route == r for c in res.cases) for r in ("REVIEW", "REJECT", "AUTO")}
     print(f"{len(res.cases)} case(s): {n['REVIEW']} for a person, {n['REJECT']} stopped, {n['AUTO']} allowed automatically")
+    done = sum(c.earlier is not None for c in res.cases)
+    if done:
+        print(f"{done} of these already decided, not asked again")
     print(f"report: {paths['report']}\ncases:  {paths['decisions']}")
+    if "approvals" in paths:
+        print(f"to approve: {paths['approvals']}  (fill in the last five columns, then: gcsi record --sheet {paths['approvals']})")
+
+
+def _cmd_record(a):
+    from .approvals import SheetError, record, scorecard
+
+    try:
+        added, log = record(a.sheet, a.log)
+    except (SheetError, OSError) as e:
+        sys.exit(f"gcsi record: {e}")
+    print(f"{added} decision(s) added to {a.log}\n\n{scorecard(log)}")
 
 
 def _cmd_ui(a):
@@ -163,6 +180,7 @@ def main(argv=None):
     r.add_argument("--drivers", action="append", default=[], metavar="CSV",
                    help="business drivers by day (usage, customers, revenue); repeat for several files")
     r.add_argument("--use", default=None, metavar="NAMES", help="driver columns to use, comma separated (default: every numeric column)")
+    r.add_argument("--log", default=None, help="decision log from `gcsi record`; decided cases are not asked again")
     r.add_argument("--policy", default=None, help="policy file from `gcsi init-policy`; built-in example values if omitted")
     r.add_argument("--format", default="auto", choices=["auto", "sample", "panel", "focus", "focus_any"])
     r.add_argument("--currency", default=None, help="keep one billing currency if the export holds several")
@@ -175,6 +193,11 @@ def main(argv=None):
     r.add_argument("--dry-run", action="store_true", help="count model calls, then stop")
     r.add_argument("--out", default="results/review")
     r.set_defaults(fn=_cmd_review)
+
+    rc = sub.add_parser("record", help="add a filled approval sheet to the decision log and print a scorecard")
+    rc.add_argument("--sheet", required=True, help="approvals.csv with reviewer and verdict filled in")
+    rc.add_argument("--log", default="decision_log.csv")
+    rc.set_defaults(fn=_cmd_record)
 
     ip = sub.add_parser("init-policy", help="write a commented policy file to edit")
     ip.add_argument("--out", default="policy.toml")
