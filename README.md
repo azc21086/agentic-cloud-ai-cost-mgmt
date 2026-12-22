@@ -10,18 +10,23 @@ an explicit rule, and measures the result in a controlled, labeled simulation.
 Everything runs offline with a built-in mock reasoning layer. A real language model plugs in through any OpenAI-compatible
 endpoint using your own key. All agentic actions are simulated: no cloud account is ever touched.
 
+> **`main` now holds the v2 preview (2.0.0a3).** Every v1 command still works and gives the same output; what is new is opt-in.
+> **Reproducing the paper, or want nothing to change?** Use the version behind the paper: `git checkout v1.0.0`
+> (archived at [10.5281/zenodo.23306382](https://doi.org/10.5281/zenodo.23306382)). It stays as it is.
+
 ## What is in the package
 
 | Layer (paper Section 4) | Module | What it does |
 |---|---|---|
-| Data acquisition | `gcsi.ingest` | Loads the prototype CSVs, a canonical panel CSV, or FinOps FOCUS 1.0 billing data into one entity panel |
+| Data acquisition | `gcsi.ingest` | Loads the prototype CSVs, a canonical panel CSV, or FinOps FOCUS 1.0 billing data into one entity panel. v2 adds `--format focus_any` for FOCUS 1.0 to 1.4 files (see `docs/FOCUS_VERSIONS.md`) |
 | Forecasting | `gcsi.forecast` | Usage-driven regression (trend, usage, weekday terms) with chronological backtests and prediction intervals |
 | Detection | `gcsi.anomaly` | Fixed-threshold alert and usage-aware forecast-residual detector; incident grouping; evidence packets |
 | Reasoning | `gcsi.llm`, `gcsi.agent` | Provider-agnostic client, mock model with fault injection, prompt, replay cache, decision records |
 | Governance | `gcsi.governance` | Strict validation, confidence score, routing function rho, audit log |
+| Review (v2) | `gcsi.review`, `gcsi.policy` | Billing file in, one-page report out, under limits read from a policy file |
 | Execution | `gcsi.executor` | Simulated execution gated by the routing outcome; named human approval and override |
 | Evaluation | `gcsi.synth`, `gcsi.evaluation` | Labeled synthetic scenarios, four methods, economics, multi-seed runner, sweeps, report |
-| Interface | `gcsi.ui` | Gradio app: Ask & Visualize, Forecast, Anomalies & Governance |
+| Interface | `gcsi.ui` | Gradio app: Review a billing file (v2), Ask & Visualize, Forecast, Anomalies & Governance |
 
 `docs/PAPER_MAPPING.md` maps every paper section, control, table and appendix to the code.
 
@@ -33,6 +38,31 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[all]"        # or: pip install -e .   for the core only (numpy, pandas, scipy, matplotlib)
 pytest -q                      # 40+ tests, about 15 seconds
 ```
+
+## Review your own billing file (v2)
+
+```bash
+gcsi init-policy                                           # writes policy.toml with a comment on every setting
+gcsi review --input your_export.csv --policy policy.toml   # writes results/review/report.html and decisions.csv
+```
+
+The input can be a FOCUS export (file, folder or glob) or a CSV with `date, entity, spend` and, if you have it, `usage`.
+The report lists each unusual rise, its likely cause, the proposed action, whether your policy would allow it without a person,
+and why. Use 90 days or more of history: the first 28 days only train the forecast, and the report says so when a file is short.
+
+* **No key and no network by default.** Proposals come from a short set of written rules, which are not a language model.
+  `--reasoner model` uses an OpenAI-compatible endpoint instead and sends it cost line names and spend for flagged cases. Add
+  `--dry-run` first to count the calls.
+* **Nothing is executed.** The report says what the policy would allow.
+* **The policy file is checked.** Unknown settings and out-of-range values stop the run, and an action that cannot be undone is
+  never accepted as automatic.
+* **New cost lines are held for a person** (`hold_new_cost_lines`). This check is new in v2 and is not part of the paper's method
+  or its results. It applies when a line was close to zero before the rise and the proposal is to accept the new level.
+* **Business drivers.** `--drivers usage.csv --drivers customers.csv` forecasts spend from several drivers at once, so growth
+  that customers explain is not called waste and cost that stays up after demand falls is caught. See `docs/DRIVERS.md`.
+* **Approval sheet.** Each review writes `approvals.csv`. A reviewer marks it, `gcsi record` adds the marks to a decision log and
+  prints a scorecard, and the next review skips what was already decided. See `docs/APPROVALS.md`.
+* **The same form is in the web interface** (`gcsi ui`, tab "Review a billing file"), which can load and save the policy file.
 
 ## Quick start
 
@@ -132,7 +162,7 @@ scripts/         thin wrappers: detect_anomalies, generate_synthetic_data, run_e
 tests/           pytest suite (router properties, validation, no-lookahead, adapters, experiment, UI)
 data/sample/     the prototype's synthetic CSVs
 docs/            paper mapping, migration notes from the first prototype
-results/         example mock run (mock_example/) and the stored run behind Section 6.4 (real_gpt-4o-mini/)
+results/         example mock run (mock_example/) and the stored run behind Section 6.4 (real_gpt-4o-mini/: a real model run on labeled synthetic data, not real billing data)
 ```
 
 ## License and attribution

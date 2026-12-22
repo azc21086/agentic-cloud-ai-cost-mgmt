@@ -9,4 +9,8 @@ The controlled experiment does not read these files. It generates labeled datase
 
 `focus_sample/` is empty. To try the FOCUS loader, download a sample from
 https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS-Sample-Data (CC BY 4.0, attribution required) and run
-`gcsi detect --input <file.csv> --format focus`.
+`gcsi detect --input <file.csv> --format focus` (FOCUS 1.0) or `--format focus_any` (FOCUS 1.0 to 1.4; see `docs/FOCUS_VERSIONS.md`).
+
+The FinOps Foundation describes that sample as anonymized real-world billing data (AWS, Google, Oracle, plus Microsoft sample data).
+The public FOCUS-1.0 files hold one billing month (September 2024) of mostly AWS rows, which is too short a history for the
+forecast-residual detector to be fitted well. Treating public datasets as representative of production billing is an assumption.

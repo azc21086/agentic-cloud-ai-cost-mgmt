@@ -184,6 +184,10 @@ def load_any(path: str | Path, fmt: str = "auto") -> pd.DataFrame:
         return build_entity_panel(load_sample_tables(p))
     if fmt == "focus":
         return load_focus(p)
+    if fmt == "focus_any":  # v2, opt-in: any mix of FOCUS 1.0 to 1.4 files, a directory or a glob
+        from .focus import load_focus_files  # imported here because focus.py imports this module
+
+        return load_focus_files(str(path))[0]
     if fmt == "panel":
         return load_panel_csv(p)
     raise ValueError(f"unknown format {fmt}")

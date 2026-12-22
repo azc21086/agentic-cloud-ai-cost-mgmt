@@ -1,4 +1,4 @@
-"""Command line interface: gcsi {synth, detect, forecast, experiment, prompt, ui}."""
+"""Command line interface: gcsi {review, record, init-policy, synth, detect, forecast, experiment, prompt, ui}."""
 from __future__ import annotations
 
 import argparse
@@ -100,6 +100,71 @@ def _cmd_prompt(a):
         print("\n## JSON Schema of the model output\n" + json.dumps(governance_object_json_schema(), indent=2))
 
 
+def _cmd_init_policy(a):
+    from .policy import PolicyError, write_template
+
+    try:
+        print(f"wrote {write_template(a.out)}. Open it, set your limits, then: gcsi review --input <billing file> --policy {a.out}")
+    except PolicyError as e:
+        sys.exit(str(e))
+
+
+def _cmd_review(a):
+    from . import review as rv
+    from .approvals import read_log
+    from .config import LLMSettings
+    from .governance import AuditLog
+    from .policy import load_policy
+
+    out, use = Path(a.out), [c for c in (a.use or "").split(",") if c.strip()]
+    try:  # bad input or a bad policy file ends with one readable line, not a traceback
+        pol = load_policy(a.policy)
+        panel, load_report = rv.load_input(a.input, a.format, a.currency)
+        rv.driver_table(panel, a.drivers, pol, load_report, use)
+        log = read_log(a.log) if a.log else None
+    except (ValueError, OSError, ImportError) as e:
+        sys.exit(f"gcsi review: {e}")
+    settings = key = None
+    if a.reasoner == "model":
+        settings = LLMSettings(provider="openai", model=a.model, base_url=a.base_url, temperature=a.temperature, repeats=a.repeats,
+                               max_calls=a.max_calls, cache_path=str(out / "llm_cache.jsonl"))
+        need = len(rv.find_incidents(panel, pol, rv.driver_table(panel, a.drivers, pol, load_report, use))[1]) * max(1, a.repeats)
+        print(f"model calls needed: at most {need} (limit {a.max_calls}). Cost line names, spend and driver changes for flagged cases go to the model endpoint.")
+        if a.dry_run:
+            return
+        if need > a.max_calls:
+            sys.exit("more calls than the limit; raise --max-calls or raise min_daily_excess in the policy file")
+        key = os.environ.get("GCSI_API_KEY") or os.environ.get("OPENAI_API_KEY")
+        if not key:
+            sys.exit("set GCSI_API_KEY (or OPENAI_API_KEY) in the environment; the key is never written to disk")
+    elif a.dry_run:
+        print("the rules reasoner makes no model calls")
+        return
+    res = rv.run_review(panel, pol, settings, key, AuditLog(out / "audit.jsonl", keep_in_memory=False), load_report,
+                        drivers=a.drivers, use=use, log=log)
+    paths = rv.write_review(res, out)
+    for w in res.warnings:
+        print(f"note: {w}")
+    n = {r: sum(c.route == r for c in res.cases) for r in ("REVIEW", "REJECT", "AUTO")}
+    print(f"{len(res.cases)} case(s): {n['REVIEW']} for a person, {n['REJECT']} stopped, {n['AUTO']} allowed automatically")
+    done = sum(c.earlier is not None for c in res.cases)
+    if done:
+        print(f"{done} of these already decided, not asked again")
+    print(f"report: {paths['report']}\ncases:  {paths['decisions']}")
+    if "approvals" in paths:
+        print(f"to approve: {paths['approvals']}  (fill in the last five columns, then: gcsi record --sheet {paths['approvals']})")
+
+
+def _cmd_record(a):
+    from .approvals import SheetError, record, scorecard
+
+    try:
+        added, log = record(a.sheet, a.log)
+    except (SheetError, OSError) as e:
+        sys.exit(f"gcsi record: {e}")
+    print(f"{added} decision(s) added to {a.log}\n\n{scorecard(log)}")
+
+
 def _cmd_ui(a):
     from .ui import launch
 
@@ -109,6 +174,34 @@ def _cmd_ui(a):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="gcsi", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    r = sub.add_parser("review", help="billing file in, one-page report out (no key needed)")
+    r.add_argument("--input", required=True, help="FOCUS export (file, folder or glob), panel CSV, or sample folder")
+    r.add_argument("--drivers", action="append", default=[], metavar="CSV",
+                   help="business drivers by day (usage, customers, revenue); repeat for several files")
+    r.add_argument("--use", default=None, metavar="NAMES", help="driver columns to use, comma separated (default: every numeric column)")
+    r.add_argument("--log", default=None, help="decision log from `gcsi record`; decided cases are not asked again")
+    r.add_argument("--policy", default=None, help="policy file from `gcsi init-policy`; built-in example values if omitted")
+    r.add_argument("--format", default="auto", choices=["auto", "sample", "panel", "focus", "focus_any"])
+    r.add_argument("--currency", default=None, help="keep one billing currency if the export holds several")
+    r.add_argument("--reasoner", default="rules", choices=["rules", "model"], help="rules = offline, no key; model = OpenAI-compatible endpoint")
+    r.add_argument("--model", default=os.environ.get("GCSI_MODEL", "gpt-4o-mini"))
+    r.add_argument("--base-url", default=os.environ.get("GCSI_BASE_URL"))
+    r.add_argument("--temperature", type=float, default=0.7, help="above 0 so that repeated answers can disagree")
+    r.add_argument("--repeats", type=int, default=3, help="model answers per case; disagreement goes to a person")
+    r.add_argument("--max-calls", type=int, default=150)
+    r.add_argument("--dry-run", action="store_true", help="count model calls, then stop")
+    r.add_argument("--out", default="results/review")
+    r.set_defaults(fn=_cmd_review)
+
+    rc = sub.add_parser("record", help="add a filled approval sheet to the decision log and print a scorecard")
+    rc.add_argument("--sheet", required=True, help="approvals.csv with reviewer and verdict filled in")
+    rc.add_argument("--log", default="decision_log.csv")
+    rc.set_defaults(fn=_cmd_record)
+
+    ip = sub.add_parser("init-policy", help="write a commented policy file to edit")
+    ip.add_argument("--out", default="policy.toml")
+    ip.set_defaults(fn=_cmd_init_policy)
 
     s = sub.add_parser("synth", help="generate labeled synthetic datasets")
     s.add_argument("--family", default="all", help="steady|volatile|growth|lumpy|all")
@@ -120,7 +213,7 @@ def main(argv=None):
 
     d = sub.add_parser("detect", help="run anomaly detectors on a dataset")
     d.add_argument("--input", required=True, help="sample directory, panel CSV, or FOCUS CSV")
-    d.add_argument("--format", default="auto", choices=["auto", "sample", "panel", "focus"])
+    d.add_argument("--format", default="auto", choices=["auto", "sample", "panel", "focus", "focus_any"])
     d.add_argument("--detector", default="both", choices=["residual", "threshold", "both"])
     d.add_argument("--z", type=float, default=3.5, help="residual z threshold")
     d.add_argument("--persistence", type=int, default=2, help="consecutive flagged days to confirm")
@@ -132,7 +225,7 @@ def main(argv=None):
 
     f = sub.add_parser("forecast", help="backtest and forecast")
     f.add_argument("--input", required=True)
-    f.add_argument("--format", default="auto", choices=["auto", "sample", "panel", "focus"])
+    f.add_argument("--format", default="auto", choices=["auto", "sample", "panel", "focus", "focus_any"])
     f.add_argument("--horizon", type=int, default=30)
     f.add_argument("--out", default="results/forecast")
     f.set_defaults(fn=_cmd_forecast)

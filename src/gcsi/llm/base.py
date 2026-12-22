@@ -85,6 +85,8 @@ class CachedLLM:
             "prompt_tokens": resp.prompt_tokens, "completion_tokens": resp.completion_tokens, "error": resp.error,
             "meta": resp.meta,
         }
+        if resp.error:
+            return resp  # a failed call is not an answer: leave it out of the cache so a rerun asks again
         with self._lock:
             self._mem[k] = rec
             if self.path:
