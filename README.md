@@ -10,9 +10,9 @@ an explicit rule, and measures the result in a controlled, labeled simulation.
 Everything runs offline with a built-in mock reasoning layer. A real language model plugs in through any OpenAI-compatible
 endpoint using your own key. All agentic actions are simulated: no cloud account is ever touched.
 
-> **You are on `v2`, a preview.** The version behind the paper is the tag `v1.0.0`, which `main` and `release/v1.0` also point to.
-> Those do not change while v2 is built. To stay on it: `git checkout v1.0.0`. New v2 features are opt-in, and the paper's stored
-> run replays to the same tables on this branch.
+> **`main` now holds the v2 preview (2.0.0a3).** Every v1 command still works and gives the same output; what is new is opt-in.
+> **Reproducing the paper, or want nothing to change?** Use the version behind the paper: `git checkout v1.0.0`
+> (archived at [10.5281/zenodo.23306382](https://doi.org/10.5281/zenodo.23306382)). It stays as it is.
 
 ## What is in the package
 
