@@ -1,10 +1,11 @@
 """Gradio interface (the paper's Figure 4). Import-safe: nothing runs until `build_app()` or `launch()` is called.
 
-Tabs: Ask & Visualize, Forecast, Anomalies & Governance. Every language-model feature works with no key in mock mode.
+Tabs: Review a billing file (v2), Ask & Visualize, Forecast, Anomalies & Governance. Every language-model feature works with no key in mock mode.
 The key typed here is used for the current request only and is never stored, logged or cached.
 """
 from __future__ import annotations
 
+import html
 import json
 import os
 import tempfile
@@ -20,6 +21,8 @@ from .config import LLMSettings, PolicyConfig, ResidualConfig
 from .executor import execute, human_decision
 from .governance import AuditLog
 from .llm import make_client
+from .policy import PolicyError, ReviewPolicy, load_policy, policy_from_dict, policy_text
+from .review import ACTION_TEXT
 from .schema import ACTION_CATALOG
 
 DEFAULT_DATA = Path(os.environ.get("GCSI_DATA_DIR") or Path(__file__).resolve().parents[2] / "data" / "sample")
@@ -190,8 +193,49 @@ def build_app():
         p.write_text("\n".join(json.dumps(e, default=str) for e in state["audit"].events))
         return str(p)
 
+    # ----------------------------------------------------------------- review tab (v2)
+    def form_policy(limit, conf, actions, hold, min_daily, sens, days):
+        try:
+            return policy_from_dict({
+                "limits": {"max_weekly_impact": limit, "min_confidence": conf, "automatic_actions": list(actions or []),
+                           "hold_new_cost_lines": bool(hold)},
+                "detection": {"min_daily_excess": min_daily, "sensitivity": sens,
+                              "days_to_confirm": int(days) if days is not None and days == int(days) else days},
+            }, source="set in the web form")
+        except PolicyError as e:
+            raise gr.Error(str(e))
+
+    def read_policy(path):
+        try:
+            p = load_policy(path)
+        except PolicyError as e:
+            raise gr.Error(str(e))
+        return (p.limits.tau_impact_usd, p.limits.tau_conf, list(p.limits.auto_actions), p.hold_new_cost_lines,
+                p.detection.min_abs_excess_usd, p.detection.z_thresh, p.detection.persistence)
+
+    def save_policy(*form):
+        p = Path(tempfile.mkdtemp()) / "policy.toml"
+        p.write_text(policy_text(form_policy(*form)), encoding="utf-8")
+        return str(p)
+
+    def review_file(path, *form):
+        from . import review as rv
+
+        if not path:
+            raise gr.Error("choose a billing file first")
+        pol = form_policy(*form)
+        try:
+            panel, load_report = rv.load_input(path)
+        except (ValueError, OSError, ImportError) as e:
+            raise gr.Error(str(e))
+        res = rv.run_review(panel, pol, load_report=load_report)  # rules only: the file never goes to a model from here
+        paths = rv.write_review(res, tempfile.mkdtemp())
+        doc = html.escape(paths["report"].read_text(encoding="utf-8"), quote=True)
+        frame = f'<iframe sandbox="" srcdoc="{doc}" title="Spend review" style="width:100%;height:900px;border:0"></iframe>'
+        return frame, [str(paths["report"]), str(paths["decisions"])]
+
     # ----------------------------------------------------------------- layout
-    with gr.Blocks(title="GCSI: Generative Cloud Spend Intelligence") as demo:
+    with gr.Blocks(title="GCSI: Generative Cloud Spend Intelligence", analytics_enabled=False) as demo:
         gr.Markdown("## GCSI: governed cloud spend intelligence\nAll agentic actions are simulated. No cloud account is touched.")
         with gr.Accordion("Reasoning layer settings", open=False):
             provider = gr.Radio(["mock", "openai"], value="mock", label="Provider (openai means any OpenAI-compatible endpoint)")
@@ -200,6 +244,33 @@ def build_app():
             api_key = gr.Textbox(value="", label="API key (used for this request only, never stored)", type="password")
             fault_rate = gr.Slider(0, 0.5, value=0.15, step=0.05, label="Mock only: share of responses corrupted on purpose")
         with gr.Tabs():
+            with gr.Tab("Review a billing file"):
+                gr.Markdown("Upload a FOCUS export or a CSV with date, entity, spend and usage. It is processed on the machine running "
+                            "this app with written rules. No model is called.")
+                bill = gr.File(label="Billing file (CSV, CSV.GZ or Parquet)", type="filepath")
+                with gr.Accordion("Policy", open=True):
+                    dflt = ReviewPolicy()
+                    with gr.Row():
+                        f_limit = gr.Number(value=dflt.limits.tau_impact_usd, minimum=0, label="Largest weekly amount allowed without a person")
+                        f_conf = gr.Slider(0, 1, value=dflt.limits.tau_conf, step=0.01, label="Lowest confidence allowed without a person")
+                    f_actions = gr.CheckboxGroup([(ACTION_TEXT[a], a) for a, m in ACTION_CATALOG.items() if m["reversible"]],
+                                                 value=list(dflt.limits.auto_actions), label="Actions allowed without a person")
+                    f_hold = gr.Checkbox(value=True, label="Hold new cost lines for a person")
+                    with gr.Row():
+                        f_min = gr.Number(value=dflt.detection.min_abs_excess_usd, minimum=0, label="Smallest daily rise to flag")
+                        f_sens = gr.Number(value=dflt.detection.z_thresh, minimum=0.5, label="Sensitivity (higher means fewer flags)")
+                        f_days = gr.Number(value=dflt.detection.persistence, minimum=1, maximum=30, precision=0, label="Days in a row to confirm")
+                    with gr.Row():
+                        up_pol = gr.UploadButton("Load a policy file", file_types=[".toml", ".json"], type="filepath")
+                        save_pol = gr.Button("Save this policy as a file")
+                    pol_file = gr.File(label="Saved policy file", interactive=False, height=90)
+                form = [f_limit, f_conf, f_actions, f_hold, f_min, f_sens, f_days]
+                go_rev = gr.Button("Run review", variant="primary")
+                rev_html = gr.HTML()
+                rev_files = gr.File(label="Report and case list", file_count="multiple", interactive=False)
+                up_pol.upload(read_policy, up_pol, form)
+                save_pol.click(save_policy, form, pol_file)
+                go_rev.click(review_file, [bill, *form], [rev_html, rev_files])
             with gr.Tab("Ask & Visualize"):
                 pre = gr.Textbox(label="Precomputed insights", lines=14, interactive=False)
                 q = gr.Textbox(label="Ask a question (for example: spend by cloud provider, ROI by product, spend by region)")
