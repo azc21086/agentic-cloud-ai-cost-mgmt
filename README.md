@@ -58,6 +58,8 @@ and why. Use 90 days or more of history: the first 28 days only train the foreca
   never accepted as automatic.
 * **New cost lines are held for a person** (`hold_new_cost_lines`). This check is new in v2 and is not part of the paper's method
   or its results. It applies when a line was close to zero before the rise and the proposal is to accept the new level.
+* **Business drivers.** `--drivers usage.csv --drivers customers.csv` forecasts spend from several drivers at once, so growth
+  that customers explain is not called waste and cost that stays up after demand falls is caught. See `docs/DRIVERS.md`.
 * **The same form is in the web interface** (`gcsi ui`, tab "Review a billing file"), which can load and save the policy file.
 
 ## Quick start

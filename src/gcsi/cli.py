@@ -115,18 +115,19 @@ def _cmd_review(a):
     from .governance import AuditLog
     from .policy import load_policy
 
-    out = Path(a.out)
+    out, use = Path(a.out), [c for c in (a.use or "").split(",") if c.strip()]
     try:  # bad input or a bad policy file ends with one readable line, not a traceback
         pol = load_policy(a.policy)
         panel, load_report = rv.load_input(a.input, a.format, a.currency)
+        rv.driver_table(panel, a.drivers, pol, load_report, use)
     except (ValueError, OSError, ImportError) as e:
         sys.exit(f"gcsi review: {e}")
     settings = key = None
     if a.reasoner == "model":
         settings = LLMSettings(provider="openai", model=a.model, base_url=a.base_url, temperature=a.temperature, repeats=a.repeats,
                                max_calls=a.max_calls, cache_path=str(out / "llm_cache.jsonl"))
-        need = len(rv.find_incidents(panel, pol)[1]) * max(1, a.repeats)
-        print(f"model calls needed: at most {need} (limit {a.max_calls}). Cost line names and spend for flagged cases go to the model endpoint.")
+        need = len(rv.find_incidents(panel, pol, rv.driver_table(panel, a.drivers, pol, load_report, use))[1]) * max(1, a.repeats)
+        print(f"model calls needed: at most {need} (limit {a.max_calls}). Cost line names, spend and driver changes for flagged cases go to the model endpoint.")
         if a.dry_run:
             return
         if need > a.max_calls:
@@ -137,7 +138,8 @@ def _cmd_review(a):
     elif a.dry_run:
         print("the rules reasoner makes no model calls")
         return
-    res = rv.run_review(panel, pol, settings, key, AuditLog(out / "audit.jsonl", keep_in_memory=False), load_report)
+    res = rv.run_review(panel, pol, settings, key, AuditLog(out / "audit.jsonl", keep_in_memory=False), load_report,
+                        drivers=a.drivers, use=use)
     paths = rv.write_review(res, out)
     for w in res.warnings:
         print(f"note: {w}")
@@ -158,6 +160,9 @@ def main(argv=None):
 
     r = sub.add_parser("review", help="billing file in, one-page report out (no key needed)")
     r.add_argument("--input", required=True, help="FOCUS export (file, folder or glob), panel CSV, or sample folder")
+    r.add_argument("--drivers", action="append", default=[], metavar="CSV",
+                   help="business drivers by day (usage, customers, revenue); repeat for several files")
+    r.add_argument("--use", default=None, metavar="NAMES", help="driver columns to use, comma separated (default: every numeric column)")
     r.add_argument("--policy", default=None, help="policy file from `gcsi init-policy`; built-in example values if omitted")
     r.add_argument("--format", default="auto", choices=["auto", "sample", "panel", "focus", "focus_any"])
     r.add_argument("--currency", default=None, help="keep one billing currency if the export holds several")

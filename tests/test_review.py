@@ -62,7 +62,7 @@ def test_unexplained_rise_goes_to_a_person():
 
 def test_missing_usage_is_not_reported_as_flat_usage():
     c, = run_review(panel_with_step(usage=np.nan)).cases
-    assert c.decision.obj.action_class == "send_alert" and "no usage data" in c.decision.obj.causal_factors[0]["factor"]
+    assert c.decision.obj.action_class == "send_alert" and "no usage or driver data" in c.decision.obj.causal_factors[0]["factor"]
 
 
 def test_new_cost_line_is_held_and_the_hold_can_be_switched_off():
@@ -149,12 +149,12 @@ def test_web_form_uses_the_same_policy_and_review(tmp_path):
     from gcsi import ui
 
     fns = {f.fn.__name__: f.fn for f in ui.build_app().fns.values() if f.fn}
-    form = [100, 0.9, ["send_alert"], False, 10, 4, 3]
+    form = [100, 0.9, ["send_alert"], False, 10, 4, 3, True]
     saved = fns["save_policy"](*form)
     assert list(fns["read_policy"](saved)) == form
     f = tmp_path / "bill.csv"
     panel_with_step().to_csv(f, index=False)
-    frame, files = fns["review_file"](str(f), *form)
+    frame, files = fns["review_file"](str(f), None, "", *form)
     assert 'sandbox=""' in frame and "set in the web form" in frame and len(files) == 2
     with pytest.raises(Exception, match="whole number"):
-        fns["save_policy"](100, 0.9, [], True, 10, 4, 2.5)
+        fns["save_policy"](100, 0.9, [], True, 10, 4, 2.5, False)

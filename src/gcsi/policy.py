@@ -44,11 +44,14 @@ sensitivity = 3.5
 
 # Days in a row a rise must last before it is flagged.
 days_to_confirm = 2
+
+# Also flag spend that falls below its forecast (an outage, missing billing data, or a change in scope).
+flag_drops = false
 """
 
 _KNOWN = {
     "limits": ("max_weekly_impact", "min_confidence", "automatic_actions", "hold_new_cost_lines"),
-    "detection": ("min_daily_excess", "sensitivity", "days_to_confirm"),
+    "detection": ("min_daily_excess", "sensitivity", "days_to_confirm", "flag_drops"),
 }
 
 
@@ -61,6 +64,7 @@ class ReviewPolicy:
     limits: PolicyConfig = field(default_factory=PolicyConfig)
     detection: ResidualConfig = field(default_factory=ResidualConfig)
     hold_new_cost_lines: bool = True
+    flag_drops: bool = False
     source: str = "built-in example values"
 
     def digest(self) -> str:
@@ -102,6 +106,9 @@ def policy_from_dict(raw: dict, source: str = "") -> ReviewPolicy:
     hold = lim.get("hold_new_cost_lines", True)
     if not isinstance(hold, bool):
         raise PolicyError("[limits] hold_new_cost_lines must be true or false")
+    drops = det.get("flag_drops", False)
+    if not isinstance(drops, bool):
+        raise PolicyError("[detection] flag_drops must be true or false")
     days = det.get("days_to_confirm", rbase.persistence)
     if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 30:
         raise PolicyError(f"[detection] days_to_confirm must be a whole number from 1 to 30; found {days!r}")
@@ -117,6 +124,7 @@ def policy_from_dict(raw: dict, source: str = "") -> ReviewPolicy:
             persistence=days,
         ),
         hold_new_cost_lines=hold,
+        flag_drops=drops,
         source=source or "settings passed in code",
     )
 
@@ -152,6 +160,7 @@ def policy_text(pol: ReviewPolicy) -> str:
         "max_weekly_impact": f"{lim.tau_impact_usd:.15g}", "min_confidence": f"{lim.tau_conf:.15g}",
         "automatic_actions": json.dumps(list(lim.auto_actions)), "hold_new_cost_lines": str(pol.hold_new_cost_lines).lower(),
         "min_daily_excess": f"{det.min_abs_excess_usd:.15g}", "sensitivity": f"{det.z_thresh:.15g}", "days_to_confirm": str(det.persistence),
+        "flag_drops": str(pol.flag_drops).lower(),
     }
     lines = []
     for line in TEMPLATE.splitlines():

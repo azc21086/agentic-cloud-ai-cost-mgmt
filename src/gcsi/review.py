@@ -20,6 +20,7 @@ from . import ingest
 from .agent import Decision, assess, query_model
 from .anomaly import attach_evidence, build_incidents, residual_detector
 from .config import LLMSettings
+from .drivers import DriverTable, driver_detector, driver_incidents, forecast_error, match_drivers
 from .governance import AuditLog, trail_entry
 from .llm import make_client
 from .llm.base import LLMResponse
@@ -60,11 +61,23 @@ class RulesReasoner:
     def complete(self, system, user, *, temperature=0.0, seed=None, repeat=0) -> LLMResponse:
         ev = _extract(user)
         rec = _clean_record(ev)
-        if ev.get("usage_explained_share") is None:
-            rec["causal_factors"] = [{"factor": "spend above the forecast range; no usage data to explain it",
+        fall, share, drv = ev.get("direction") == "fall", ev.get("usage_explained_share"), ev.get("drivers")
+        if drv and share is not None:
+            lead = max(drv, key=lambda k: drv[k]["weight"] * abs(drv[k]["change_pct"]))
+            word = "fall" if fall else "rise"
+            text = (f"{lead} moved and the {word} in spend followed it" if share >= 0.6 else
+                    f"spend fell and the drivers explain {share:.0%} of it: check for an outage or missing data" if fall else
+                    "the drivers fell and spend stayed up" if ev.get("driver_change_pct", 0) < -5 else
+                    f"spend rose and the drivers explain {share:.0%} of it")
+            rec["causal_factors"] = [{"factor": text, "evidence_ref": "usage_series", "share": 1.0}]
+            rec["rationale"] = text
+        if fall and (share is None or share < 0.6):
+            rec["recommended_action"] = {"class": "send_alert", "params": {"entity": ev["entity"]}}
+        if share is None:
+            rec["causal_factors"] = [{"factor": f"spend {'below' if fall else 'above'} the forecast range; no usage or driver data to explain it",
                                       "evidence_ref": "forecast_interval", "share": 1.0}]
             rec["recommended_action"] = {"class": "send_alert", "params": {"entity": ev["entity"]}}
-            rec["rationale"] = "Spend rose above the forecast. The file has no usage for this line, so the cause is unknown."
+            rec["rationale"] = "Spend left the forecast range. This line has no usage or driver data, so the cause is unknown."
         return LLMResponse(text=json.dumps(rec), model=self.name, prompt_tokens=0, completion_tokens=0)
 
 
@@ -82,6 +95,10 @@ class Case:
     @property
     def route(self) -> str:
         return self.decision.obj.routing
+
+    @property
+    def is_fall(self) -> bool:
+        return self.evidence.get("direction") == "fall"
 
     @property
     def weekly(self) -> float:
@@ -118,11 +135,14 @@ def load_input(path: str | Path, fmt: str = "auto", currency: str | None = None)
     return ingest.load_any(p, fmt), None
 
 
-def _facts(panel: pd.DataFrame, daily: pd.DataFrame, load_report, pol: ReviewPolicy) -> tuple[dict, list[str]]:
+def _facts(panel: pd.DataFrame, daily: pd.DataFrame, load_report, pol: ReviewPolicy,
+           table: DriverTable | None = None) -> tuple[dict, list[str]]:
     days = int((panel["date"].max() - panel["date"].min()).days) + 1
     lines = int(panel["entity"].nunique())
     scored = daily[daily["expected"].notna()]
     usable = panel.groupby("entity")["usage"].agg(lambda s: bool(s.notna().any() and s.fillna(0).ne(0).any()))
+    if table:
+        usable = table.values.groupby("entity")[table.names].agg(lambda s: bool(s.notna().any())).any(axis=1)
     need = pol.detection.min_train_days
     cur = load_report.currencies if load_report else []
     facts = {
@@ -130,7 +150,7 @@ def _facts(panel: pd.DataFrame, daily: pd.DataFrame, load_report, pol: ReviewPol
         "last_day": panel["date"].max().strftime("%Y-%m-%d"),
         "days": days, "cost_lines": lines, "records": int(len(panel)), "total_spend": float(panel["spend"].sum()),
         "days_scored": int(scored["date"].nunique()), "lines_scored": int(scored["entity"].nunique()),
-        "lines_with_usage": int(usable.sum()), "currency": cur[0] if len(cur) == 1 else "",
+        "lines_with_usage": int(usable.sum()), "drivers": table.names if table else [], "currency": cur[0] if len(cur) == 1 else "",
     }
     warn = []
     if days <= need:
@@ -144,11 +164,21 @@ def _facts(panel: pd.DataFrame, daily: pd.DataFrame, load_report, pol: ReviewPol
         warn.append(f"Limits do not fit this file. The largest daily spend on any line is {peak:,.2f}, below the smallest rise "
                     f"the policy flags ({pol.detection.min_abs_excess_usd:g} a day), so nothing can be flagged. Lower min_daily_excess.")
     if facts["lines_with_usage"] < lines:
-        warn.append(f"{lines - facts['lines_with_usage']} of {lines} cost lines have no usage. On those lines a rise can be "
+        warn.append(f"{lines - facts['lines_with_usage']} of {lines} cost lines have no usage or driver data. On those lines a change can be "
                     "found but not explained.")
-    if load_report:
+    if table:
+        warn += table.notes
+        # judged on days that were not flagged, so a caught incident does not count as a forecast miss
+        calm = ~(daily["flag"] | daily["flag_low"])
+        facts["error_with"] = forecast_error(daily, calm)
+        facts["error_without"] = forecast_error(driver_detector(panel, None, pol.detection), calm)
+        if facts["error_with"] >= facts["error_without"]:
+            warn.append(f"The drivers do not improve the forecast on this file (typical miss {facts['error_with']:.1%} with them, "
+                        f"{facts['error_without']:.1%} without). Treat their explanations with care.")
+    if load_report and not table:
         warn.append("Usage here is the provider's own metered quantity, so it moves with the bill. It can show that more was "
                     "consumed, not that the business needed it.")
+    if load_report:
         warn += load_report.notes
     return facts, warn
 
@@ -168,20 +198,39 @@ def _apply_policy_holds(d: Decision, ev: dict, pol: ReviewPolicy, call_error: st
         obj.decision_trail.append(trail_entry("policy", "ROUTED_REVIEW", "NEW_COST_LINE"))
 
 
-def find_incidents(panel: pd.DataFrame, pol: ReviewPolicy):
+def find_incidents(panel: pd.DataFrame, pol: ReviewPolicy, table: DriverTable | None = None):
+    """The v1 detector, or the multi-driver one when drivers are given or falls are wanted."""
+    if table or pol.flag_drops:
+        daily = driver_detector(panel, table, pol.detection)
+        return daily, driver_incidents(daily, table.names if table else [], pol.limits, pol.flag_drops)
     daily = residual_detector(panel, pol.detection)
     return daily, attach_evidence(build_incidents(daily, "residual"), daily, pol.limits)
 
 
+def driver_table(panel: pd.DataFrame, drivers, pol: ReviewPolicy, load_report=None, use=None) -> DriverTable | None:
+    if drivers:
+        return match_drivers(panel, drivers, include_usage=load_report is None, only=use)
+    if pol.flag_drops and panel["usage"].notna().any():
+        return match_drivers(panel, [])
+    return None
+
+
 def run_review(panel: pd.DataFrame, pol: ReviewPolicy | None = None, settings: LLMSettings | None = None,
-               api_key: str | None = None, audit: AuditLog | None = None, load_report=None, llm=None) -> ReviewResult:
-    """Pure analysis. With `settings` None the written rules are used and nothing leaves the machine."""
+               api_key: str | None = None, audit: AuditLog | None = None, load_report=None, llm=None,
+               drivers=(), use=None) -> ReviewResult:
+    """Pure analysis. With `settings` None the written rules are used and nothing leaves the machine.
+
+    `drivers` is a list of CSV files with business drivers (usage, customers, revenue). With a FOCUS export the provider's own
+    metered quantity is then left out, because it restates the bill.
+    """
     pol = pol or ReviewPolicy()
     if llm is None:
         llm = RulesReasoner() if settings is None else make_client(settings, api_key)
     settings = settings or LLMSettings()
-    daily, incidents = find_incidents(panel, pol)
-    facts, warn = _facts(panel, daily, load_report, pol)
+    panel = ingest.validate_panel(panel)
+    table = driver_table(panel, drivers, pol, load_report, use)
+    daily, incidents = find_incidents(panel, pol, table)
+    facts, warn = _facts(panel, daily, load_report, pol, table)
     facts["reasoner"] = llm.name
     last, groups, cases = daily["date"].max(), dict(tuple(daily.groupby("entity", sort=False))), []
     for inc in incidents:
@@ -193,7 +242,7 @@ def run_review(panel: pd.DataFrame, pol: ReviewPolicy | None = None, settings: L
         g = groups[inc.entity]
         seg = g[(g["date"] >= inc.start) & (g["date"] <= inc.end)]
         c = Case(d, inc.evidence, inc.entity, inc.start, inc.end, pd.Timestamp(inc.end) == last,
-                 float(seg["excess"].clip(lower=0).sum()), g[["date", "spend", "expected"]].reset_index(drop=True))
+                 float((-seg["excess"] if inc.detector == "driver_low" else seg["excess"]).clip(lower=0).sum()), g[["date", "spend", "expected"]].reset_index(drop=True))
         cases.append(c)
         if audit:
             audit.write("review_decision", {"incident_id": inc.incident_id, "evidence": inc.evidence, "decision": d.obj.to_dict()})
@@ -220,6 +269,12 @@ def _pct(x) -> str:
     return "n/a" if x is None else f"{x:+,.0f}%"
 
 
+def _moves(ev: dict) -> str:
+    if "drivers" not in ev:
+        return f"usage {_pct(ev['usage_change_pct'])}"
+    return ", ".join(f"{k} {_pct(v['change_pct'])}" for k, v in ev["drivers"].items()) or "no driver data"
+
+
 def cause_text(c: Case) -> str:
     f = c.decision.obj.causal_factors
     return max(f, key=lambda i: i["share"])["factor"] if f else "none given"
@@ -227,10 +282,11 @@ def cause_text(c: Case) -> str:
 
 def decisions_table(res: ReviewResult) -> pd.DataFrame:
     rows = [{
-        "case": i, "cost_line": c.entity, "started": c.start, "last_flagged_day": c.end, "still_open": c.is_open,
+        "case": i, "cost_line": c.entity, "direction": "fall" if c.is_fall else "rise", "started": c.start, "last_flagged_day": c.end, "still_open": c.is_open,
         "daily_before": c.evidence["baseline_daily_spend_usd"], "daily_during": c.evidence["observed_daily_spend_usd"],
         "spend_change_pct": c.evidence["spend_change_pct"], "usage_change_pct": c.evidence["usage_change_pct"],
-        "above_forecast_per_week": c.weekly, "above_forecast_to_date": round(c.excess_to_date, 2),
+        "driver_changes": "; ".join(f"{k} {v['change_pct']:+.1f}%" for k, v in c.evidence.get("drivers", {}).items()),
+        "off_forecast_per_week": c.weekly, "off_forecast_to_date": round(c.excess_to_date, 2),
         "likely_cause": cause_text(c), "proposed_action": c.decision.obj.action_class if c.decision.valid else "",
         "confidence": c.decision.obj.confidence, "decision": c.route, "why": reasons_text(c.decision.obj.reason_codes),
         "reason_codes": ";".join(c.decision.obj.reason_codes), "reasoner": c.decision.obj.model,
@@ -280,23 +336,27 @@ def render_html(res: ReviewResult, title: str = "Cloud spend review") -> str:
     if not f["days_scored"]:
         head = "Nothing could be checked: the file is too short"
     elif not res.cases:
-        head = "No unusual rise found in the days checked"
+        head = f"No unusual {'change' if res.policy.flag_drops else 'rise'} found in the days checked"
     else:
         k = n["REVIEW"] + n["REJECT"]
-        head = f"{len(res.cases)} unusual rise{'s' * (len(res.cases) != 1)} found, {k} need{'s' * (k == 1)} a person"
+        head = f"{len(res.cases)} unusual {'change' if res.policy.flag_drops else 'rise'}{'s' * (len(res.cases) != 1)} found, {k} need{'s' * (k == 1)} a person"
     out = [f"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
            f"<title>{esc(title)}</title><style>{_CSS}</style></head><body><main>",
            f"<p class='mute'>{esc(title)} · {f['first_day']} to {f['last_day']}</p><h1>{head}</h1>",
            "<p class='mute'>Nothing was changed in any cloud account. This report shows what the policy would allow.</p>"]
     if res.warnings:
         out.append("<div class='warn'><b>Read this first</b><ul>" + "".join(f"<li>{esc(w)}</li>" for w in res.warnings) + "</ul></div>")
-    open_week = sum(c.weekly for c in res.cases if c.is_open)
+    rises = [c for c in res.cases if not c.is_fall]
+    open_week = sum(c.weekly for c in rises if c.is_open)
     tot = [(money(f["total_spend"]), "total spend in the file"), (f"{f['cost_lines']:,}", "cost lines"),
            (f"{f['days_scored']} of {f['days']}", "days checked")]
     if res.cases:
-        tot += [(money(sum(c.excess_to_date for c in res.cases)), "above forecast in flagged periods"),
+        tot += [(money(sum(c.excess_to_date for c in rises)), "above forecast in flagged periods"),
                 (money(open_week), "a week in cases still open")]
     out.append("<div class='tot'>" + "".join(f"<div><b>{a}</b><span class='mute small'>{b}</span></div>" for a, b in tot) + "</div>")
+    if f["drivers"]:
+        out.append(f"<p>Forecast built from: {esc(', '.join(f['drivers']))}. Typical daily miss {f['error_with']:.1%} with these drivers, "
+                   f"{f['error_without']:.1%} without them.</p>")
     shown, last = res.cases[:MAX_CARDS], None
     if shown:
         out.append("<p class='small mute'>In each chart the solid line is spend, the dashed line is the forecast and the shaded part is the flagged period.</p>")
@@ -310,8 +370,8 @@ def render_html(res: ReviewResult, title: str = "Cloud spend review") -> str:
         out.append(
             f"<div class='case'><div><h3>{i}. {esc(c.entity.replace('|', ' · '))}</h3>"
             f"<p class='small mute'>{c.start} to {c.end}{', still open on the last day' if c.is_open else ''}</p>"
-            f"<p>Daily spend went from {before} to {money(ev['observed_daily_spend_usd'])}. Spend {_pct(ev['spend_change_pct'])}, usage {_pct(ev['usage_change_pct'])}.</p>"
-            f"<p><b>{money(c.weekly)} a week</b> above forecast. {money(c.excess_to_date)} {'so far' if c.is_open else 'over the flagged days'}.</p>"
+            f"<p>Daily spend went from {before} to {money(ev['observed_daily_spend_usd'])}. Spend {_pct(ev['spend_change_pct'])}, {esc(_moves(ev))}.</p>"
+            f"<p><b>{money(c.weekly)} a week</b> {'below' if c.is_fall else 'above'} forecast. {money(c.excess_to_date)} {'so far' if c.is_open else 'over the flagged days'}.</p>"
             f"<p>Likely cause: {esc(cause_text(c))}.</p><p>Proposal: {esc(prop)}. Confidence {o.confidence:.2f}.</p>"
             f"<p><span class='dec {c.route}'>{ROUTE_TEXT[c.route]}</span>: {esc(reasons_text(o.reason_codes))}.</p></div><div>{_chart(c)}</div></div>")
     if len(res.cases) > MAX_CARDS:
@@ -319,13 +379,14 @@ def render_html(res: ReviewResult, title: str = "Cloud spend review") -> str:
     rows = [("Largest weekly amount allowed without a person", money(lim.tau_impact_usd)), ("Lowest confidence allowed without a person", f"{lim.tau_conf:.2f}"),
             ("Actions allowed without a person", "; ".join(ACTION_TEXT[a] for a in lim.auto_actions) or "none"),
             ("Hold new cost lines for a person", "yes" if res.policy.hold_new_cost_lines else "no"),
-            ("Smallest daily rise flagged", money(det.min_abs_excess_usd)), ("Sensitivity", f"{det.z_thresh:g}"), ("Days to confirm", str(det.persistence))]
+            ("Smallest daily rise flagged", money(det.min_abs_excess_usd)), ("Sensitivity", f"{det.z_thresh:g}"), ("Days to confirm", str(det.persistence)),
+            ("Flag falls in spend", "yes" if res.policy.flag_drops else "no")]
     out.append("<h2>Policy in force</h2><table>" + "".join(f"<tr><td>{a}</td><td>{esc(b)}</td></tr>" for a, b in rows) + "</table>"
                f"<p class='small mute' style='margin-top:8px'>Source: {esc(res.policy.source)}. Reference {res.policy.digest()}.</p>")
     who = ("Proposals come from a short set of written rules. No language model was used and no data left this machine."
            if rules else f"Proposals were written by the model {esc(f['reasoner'])}. Cost line names and spend figures for flagged cases were sent to its endpoint.")
     out.append(f"<h2>How to read this</h2><p>{who}</p><p>A flag means spend left its forecast range. It does not prove waste, and a clean report does not prove there is none. "
-               "Only rises are flagged. This is a research prototype, so confirm each case before acting.</p></main></body></html>")
+               f"{'' if res.policy.flag_drops else 'Only rises are flagged. '}A driver that explains a change moved with it in the past, which is not proof of cause. This is a research prototype, so confirm each case before acting.</p></main></body></html>")
     return "".join(out)
 
 
