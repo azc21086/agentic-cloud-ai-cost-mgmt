@@ -10,6 +10,10 @@ an explicit rule, and measures the result in a controlled, labeled simulation.
 Everything runs offline with a built-in mock reasoning layer. A real language model plugs in through any OpenAI-compatible
 endpoint using your own key. All agentic actions are simulated: no cloud account is ever touched.
 
+> **You are on `v2`, a preview.** The version behind the paper is the tag `v1.0.0`, which `main` and `release/v1.0` also point to.
+> Those do not change while v2 is built. To stay on it: `git checkout v1.0.0`. New v2 features are opt-in, and the paper's stored
+> run replays to the same tables on this branch.
+
 ## What is in the package
 
 | Layer (paper Section 4) | Module | What it does |
