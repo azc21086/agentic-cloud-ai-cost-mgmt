@@ -26,6 +26,10 @@ from .review import ACTION_TEXT
 from .schema import ACTION_CATALOG
 
 DEFAULT_DATA = Path(os.environ.get("GCSI_DATA_DIR") or Path(__file__).resolve().parents[2] / "data" / "sample")
+# The Gradio default palette, shared by the charts and the review report
+ACCENT, INK, GREY = "#ea580c", "#27272a", "#71717a"
+# Always light: white background and dark text, whatever the device setting
+LIGHT_JS = "() => { document.body.classList.remove('dark'); document.body.style.background = '#fff'; }"
 SAMPLE_RESIDUAL = ResidualConfig(min_abs_excess_usd=0.5, scale_floor_abs=0.2)
 
 
@@ -42,12 +46,12 @@ def _plot_entity(daily: pd.DataFrame, entity: str, inc=None):
 
     g = daily[daily["entity"] == entity].sort_values("date")
     fig, ax = plt.subplots(figsize=(7, 3.6))
-    ax.plot(g["date"], g["spend"], label="Spend", color="#3b6ea5")
-    ax.plot(g["date"], g["expected"], label="Forecast", color="#999", linestyle="--")
+    ax.plot(g["date"], g["spend"], label="Spend", color=ACCENT)
+    ax.plot(g["date"], g["expected"], label="Forecast", color=GREY, linestyle="--")
     f = g[g["flag"]]
-    ax.scatter(f["date"], f["spend"], color="#c0392b", s=14, label="Flagged day", zorder=3)
+    ax.scatter(f["date"], f["spend"], color=INK, s=14, label="Flagged day", zorder=3)
     if inc is not None:
-        ax.axvline(pd.Timestamp(inc.detect), color="#c0392b", alpha=0.4)
+        ax.axvline(pd.Timestamp(inc.detect), color=INK, alpha=0.4)
     ax.set_title(entity)
     ax.set_ylabel("USD per day")
     ax.legend(loc="upper left", fontsize=8)
@@ -101,9 +105,9 @@ def build_app():
             else:
                 x = range(len(bt))
                 w = 0.27
-                ax.bar([i - w for i in x], bt["wape_model"], w, label="Usage regression")
-                ax.bar(list(x), bt["wape_seasonal_naive"], w, label="Seasonal naive")
-                ax.bar([i + w for i in x], bt["wape_trailing_mean"], w, label="14-day mean")
+                ax.bar([i - w for i in x], bt["wape_model"], w, label="Usage regression", color=ACCENT)
+                ax.bar(list(x), bt["wape_seasonal_naive"], w, label="Seasonal naive", color=GREY)
+                ax.bar([i + w for i in x], bt["wape_trailing_mean"], w, label="14-day mean", color="#d4d4d8")
                 ax.set_xticks(list(x))
                 ax.set_xticklabels(bt["product"])
                 ax.set_ylabel("WAPE (lower is better)")
@@ -117,9 +121,9 @@ def build_app():
                 note = ""
             else:
                 f = fc.forecast_future(s, 30)
-                ax.plot(s["date"], s["spend"], label="Actual")
-                ax.plot(f["date"], f["yhat"], label="Forecast", color="#e67e22")
-                ax.fill_between(f["date"], f["lo"], f["hi"], alpha=0.2, color="#e67e22", label="80% interval")
+                ax.plot(s["date"], s["spend"], label="Actual", color=INK)
+                ax.plot(f["date"], f["yhat"], label="Forecast", color=ACCENT)
+                ax.fill_between(f["date"], f["lo"], f["hi"], alpha=0.2, color=ACCENT, label="80% interval")
                 ax.set_title(f"{product}: 30-day forecast")
                 ax.set_ylabel("USD per day")
                 ax.legend()
@@ -316,6 +320,7 @@ def build_app():
                 pick.change(show_incident, [pick, state], [eplot, obj, route_note])
                 rec.click(record_decision, [pick, approver, choice, override, rationale, state], [obj, rec_msg])
                 exp.click(export_audit, [state], [file])
+        demo.load(None, None, None, js=LIGHT_JS)
     return demo
 
 

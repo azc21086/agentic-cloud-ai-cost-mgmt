@@ -103,7 +103,7 @@ def make_chart(df: pd.DataFrame, kind: str):
     col = {"provider": "CLOUD_PROVIDER", "category": "SPEND_CATEGORY", "region": "REGION", "product": "PRODUCT"}.get(kind)
     if kind == "roi":
         s = product_summary(df)["revenue_to_cost"]
-        s.plot.bar(ax=ax, color="#3b6ea5")
+        s.plot.bar(ax=ax, color="#ea580c")
         ax.set_ylabel("Revenue / spend")
         ax.set_title("Revenue-to-cost ratio by product (ratio of sums)")
     elif kind == "usage":
@@ -116,7 +116,7 @@ def make_chart(df: pd.DataFrame, kind: str):
         ax.legend()
     else:
         t = df.groupby("DATE")["TOTAL_SPEND"].sum() if col is None else df.groupby(["DATE", col])["TOTAL_SPEND"].sum().unstack(col)
-        t.plot(ax=ax)
+        t.plot(ax=ax, color=["#ea580c", "#27272a", "#a1a1aa", "#fdba74", "#71717a", "#9a3412"])
         ax.set_ylabel("Spend per day (USD)")
         ax.set_title("Total spend over time" + (f" by {col.lower().replace('_', ' ')}" if col else ""))
     ax.grid(alpha=0.25)

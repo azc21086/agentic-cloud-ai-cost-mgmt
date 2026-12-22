@@ -256,16 +256,15 @@ def _chart(c: Case, w: int = 300, h: int = 84, days: int = 60) -> str:
 
 
 _CSS = """
-:root{--ink:#14213d;--mute:#5b6880;--line:#d9dfe8;--bg:#f6f8fb;--card:#fff;--hot:#c2410c;--blue:#1d5fc4;--hotbg:#fff3ea}
-@media(prefers-color-scheme:dark){:root{--ink:#e8ecf4;--mute:#a3aec2;--line:#33405a;--bg:#0f1729;--card:#182238;--hot:#ff9a5c;--blue:#7fb0ff;--hotbg:#33241c}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+:root{color-scheme:light;--ink:#27272a;--mute:#52525b;--line:#e4e4e7;--bg:#fff;--card:#fff;--hot:#c2410c;--accent:#ea580c;--fc:#71717a;--hotbg:#fff7ed}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Source Sans Pro","Source Sans 3",system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:960px;margin:0 auto;padding:32px 20px 64px}h1{font-size:28px;line-height:1.25;margin:0 0 6px}h2{font-size:20px;margin:36px 0 12px}
 h3{font-size:17px;margin:0;overflow-wrap:anywhere}p{margin:0 0 8px}.mute{color:var(--mute)}.small{font-size:14px}
 .warn{background:var(--hotbg);border-radius:8px;padding:14px 18px;margin:20px 0}.warn ul{margin:6px 0 0;padding-left:20px}
 .tot{display:flex;flex-wrap:wrap;gap:12px 40px;margin:20px 0}.tot b{display:block;font-size:26px;font-variant-numeric:tabular-nums}
 .case{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:18px 20px;margin:0 0 14px;display:grid;grid-template-columns:1fr 300px;gap:8px 24px;break-inside:avoid}
-.case svg{width:100%;height:auto}.sp{fill:none;stroke:var(--ink);stroke-width:1.8}.fc{fill:none;stroke:var(--blue);stroke-width:1.4;stroke-dasharray:4 3}.band{fill:var(--hot);opacity:.18}
-.dec{font-weight:600}.REVIEW,.REJECT{color:var(--hot)}.AUTO{color:var(--blue)}
+.case svg{width:100%;height:auto}.sp{fill:none;stroke:var(--accent);stroke-width:1.8}.fc{fill:none;stroke:var(--fc);stroke-width:1.4;stroke-dasharray:4 3}.band{fill:var(--accent);opacity:.14}
+.dec{font-weight:600}.REVIEW,.REJECT{color:var(--hot)}.AUTO{color:var(--ink)}
 table{border-collapse:collapse;width:100%}td{border-bottom:1px solid var(--line);padding:7px 8px 7px 0;vertical-align:top}td+td{font-weight:600}
 @media(max-width:700px){.case{grid-template-columns:1fr}}
 """
