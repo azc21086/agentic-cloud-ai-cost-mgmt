@@ -112,7 +112,7 @@ def test_command_line_loop(tmp_path, capsys):
     cli.main(["record", "--sheet", str(out / "approvals.csv"), "--log", str(log)])
     assert "2 decision(s) added" in capsys.readouterr().out
     cli.main(["review", "--input", str(b), "--log", str(log), "--out", str(out)])
-    assert "2 already decided" in capsys.readouterr().out
+    assert "2 of these already decided" in capsys.readouterr().out
     for args in (["record", "--sheet", str(tmp_path / "no.csv")], ["record", "--sheet", str(b)], ["review", "--input", str(b), "--log", str(b)]):
         with pytest.raises(SystemExit) as e:
             cli.main(args)
